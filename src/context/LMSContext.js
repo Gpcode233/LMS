@@ -184,7 +184,7 @@ export function LMSProvider({ children }) {
     await persistClasses(nextClasses);
   };
 
-  const makePayment = async ({ userId, userName, amount, purpose, method }) => {
+  const makePayment = async ({ userId, userName, amount, purpose, method, reference, status = "successful" }) => {
     const payment = {
       id: `p-${Date.now()}`,
       userId,
@@ -192,9 +192,9 @@ export function LMSProvider({ children }) {
       amount,
       purpose,
       method,
-      status: "successful",
+      status,
       createdAt: new Date().toISOString(),
-      reference: `EDU-${Math.floor(100000 + Math.random() * 900000)}`,
+      reference: reference || `EDU-${Math.floor(100000 + Math.random() * 900000)}`,
     };
 
     const nextPayments = [payment, ...payments];

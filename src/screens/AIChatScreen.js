@@ -1,5 +1,5 @@
 import React, { useMemo, useState } from "react";
-import { FlatList, KeyboardAvoidingView, Platform, Pressable, Text, TouchableOpacity, View } from "react-native";
+import { ActivityIndicator, FlatList, KeyboardAvoidingView, Platform, Pressable, Text, TouchableOpacity, View } from "react-native";
 import * as DocumentPicker from "expo-document-picker";
 import { Ionicons } from "@expo/vector-icons";
 import { LinearGradient } from "expo-linear-gradient";
@@ -9,14 +9,39 @@ import Card from "../components/Card";
 import Button from "../components/Button";
 import { useAuth } from "../context/AuthContext";
 import { THEME } from "../theme";
+import { requestAIReply } from "../services/ai";
 
-function buildAssistantReply(text) {
-  const prompt = text.toLowerCase();
-  if (prompt.includes("summary")) return "Summary: Focus on definitions, arguments, and a practical example to review.";
-  if (prompt.includes("quiz")) return "Quiz set: 1) Explain the core concept. 2) Compare two ideas. 3) Apply to a real scenario.";
-  if (prompt.includes("key points")) return "Key points: concept, method, evidence, and conclusion.";
-  if (prompt.includes("simple") || prompt.includes("explain")) return "Simple breakdown: what it is, why it matters, and how to use it.";
-  return "Ask me to summarize notes, explain simply, generate quizzes, or extract key points.";
+function renderInlineMarkdown(text, textStyle) {
+  const parts = text.split(/(\*\*[^*]+\*\*)/g);
+  return parts.map((part, index) => {
+    const isBold = /^\*\*[^*]+\*\*$/.test(part);
+    const value = isBold ? part.slice(2, -2) : part;
+    return (
+      <Text key={`inline-${index}`} style={[textStyle, isBold ? { fontWeight: "800" } : null]}>
+        {value}
+      </Text>
+    );
+  });
+}
+
+function MarkdownText({ text, style }) {
+  const lines = text.split("\n");
+
+  return (
+    <View>
+      {lines.map((line, index) => {
+        const isBullet = line.trim().startsWith("- ");
+        const content = isBullet ? line.trim().slice(2) : line;
+
+        return (
+          <View key={`line-${index}`} style={{ flexDirection: "row", marginBottom: index === lines.length - 1 ? 0 : 2 }}>
+            {isBullet ? <Text style={style}>{"\u2022 "}</Text> : null}
+            <Text style={[style, { flexShrink: 1 }]}>{renderInlineMarkdown(content, style)}</Text>
+          </View>
+        );
+      })}
+    </View>
+  );
 }
 
 export default function AIChatScreen() {
@@ -48,8 +73,9 @@ export default function AIChatScreen() {
   ]);
   const [activeSessionId, setActiveSessionId] = useState("session-0");
   const [historyOpen, setHistoryOpen] = useState(false);
+  const [sending, setSending] = useState(false);
 
-  const canSend = useMemo(() => message.trim().length > 0, [message]);
+  const canSend = useMemo(() => !sending && message.trim().length > 0, [message, sending]);
   const assistantTitle = user?.role === "lecturer" ? "Teaching Assistant" : "Study Smarter";
 
   const updateActiveSession = (nextMessages, nextNote = note) => {
@@ -107,21 +133,44 @@ export default function AIChatScreen() {
     setHistoryOpen(false);
   };
 
-  const send = () => {
+  const send = async () => {
     if (!canSend) return;
 
     const text = message.trim();
     const userMessage = { id: `u-${Date.now()}`, role: "user", text };
-    const assistantMessage = {
-      id: `a-${Date.now()}-1`,
-      role: "assistant",
-      text: `${buildAssistantReply(text)}${note ? ` (Context: ${note.name})` : ""}`,
-    };
-
-    const nextMessages = [...messages, userMessage, assistantMessage];
-    setMessages(nextMessages);
-    updateActiveSession(nextMessages);
+    const conversationSnapshot = [...messages, userMessage];
+    setMessages(conversationSnapshot);
+    updateActiveSession(conversationSnapshot);
     setMessage("");
+    setSending(true);
+
+    try {
+      const reply = await requestAIReply({
+        messages: conversationSnapshot,
+        userRole: user?.role,
+        noteName: note?.name,
+      });
+
+      const assistantMessage = {
+        id: `a-${Date.now()}-1`,
+        role: "assistant",
+        text: reply,
+      };
+      const nextMessages = [...conversationSnapshot, assistantMessage];
+      setMessages(nextMessages);
+      updateActiveSession(nextMessages);
+    } catch (error) {
+      const assistantMessage = {
+        id: `a-${Date.now()}-err`,
+        role: "assistant",
+        text: `I could not respond right now. ${error.message}`,
+      };
+      const nextMessages = [...conversationSnapshot, assistantMessage];
+      setMessages(nextMessages);
+      updateActiveSession(nextMessages);
+    } finally {
+      setSending(false);
+    }
   };
 
   return (
@@ -177,10 +226,20 @@ export default function AIChatScreen() {
               soft={item.role === "user"}
               style={{ alignSelf: item.role === "user" ? "flex-end" : "flex-start", maxWidth: "90%", borderRadius: 14 }}
             >
-              <Text style={{ color: THEME.text }}>{item.text}</Text>
+              {item.role === "assistant" ? (
+                <MarkdownText text={item.text} style={{ color: THEME.text }} />
+              ) : (
+                <Text style={{ color: THEME.text }}>{item.text}</Text>
+              )}
             </Card>
           )}
         />
+        {sending ? (
+          <View style={{ flexDirection: "row", alignItems: "center", gap: 8, marginBottom: 8, marginTop: 2 }}>
+            <ActivityIndicator color={THEME.primaryDark} size="small" />
+            <Text style={{ color: THEME.textMuted, fontSize: 12 }}>AI is thinking...</Text>
+          </View>
+        ) : null}
 
         <Input
           icon="chatbubble-ellipses-outline"
@@ -189,7 +248,7 @@ export default function AIChatScreen() {
           onChangeText={setMessage}
           style={{ marginTop: 8 }}
         />
-        <Button title="Send" icon="send-outline" onPress={send} disabled={!canSend} style={{ marginTop: 8 }} />
+        <Button title={sending ? "Sending..." : "Send"} icon="send-outline" onPress={send} disabled={!canSend} style={{ marginTop: 8 }} />
       </View>
 
       {historyOpen ? (
